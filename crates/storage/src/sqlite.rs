@@ -35,6 +35,12 @@ const MIGRATIONS: &[&str] = &[
         amount INTEGER NOT NULL CHECK (typeof(amount) = 'integer'),
         category_id INTEGER
     )",
+    // 3: User settings, kept in a single row
+    "CREATE TABLE settings (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        future_date_warnings INTEGER NOT NULL CHECK (future_date_warnings IN (0, 1))
+    );
+    INSERT INTO settings (id, future_date_warnings) VALUES (1, 1)",
 ];
 
 pub struct SqliteStorage {
@@ -310,5 +316,21 @@ impl Storage for SqliteStorage {
             (transaction_id.0, account_id.0),
         )?;
         Ok(affected == 1)
+    }
+
+    fn future_date_warnings_enabled(&self) -> StorageResult<bool> {
+        Ok(self.conn().query_row(
+            "SELECT future_date_warnings FROM settings WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    fn set_future_date_warnings_enabled(&self, enabled: bool) -> StorageResult<()> {
+        self.conn().execute(
+            "UPDATE settings SET future_date_warnings = $1 WHERE id = 1",
+            [enabled],
+        )?;
+        Ok(())
     }
 }

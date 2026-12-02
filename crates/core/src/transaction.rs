@@ -36,6 +36,11 @@ pub fn format_transaction_date(date: TransactionDate) -> String {
         .expect("a valid calendar date can be formatted as ISO")
 }
 
+/// Whether a Transaction dated `date` lies after `today`; today itself is not the future.
+pub fn is_future_transaction_date(date: TransactionDate, today: TransactionDate) -> bool {
+    date > today
+}
+
 /// A valid Transaction text: trimmed, and not blank.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransactionText(String);
@@ -100,6 +105,20 @@ mod tests {
             "2024-1-01",
         ] {
             assert!(parse_transaction_date(raw).is_err(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn only_dates_after_today_are_in_the_future() {
+        let today = parse_transaction_date("2024-12-31").unwrap();
+
+        for (raw, expected) in [
+            ("2024-12-30", false),
+            ("2024-12-31", false),
+            ("2025-01-01", true),
+        ] {
+            let date = parse_transaction_date(raw).unwrap();
+            assert_eq!(is_future_transaction_date(date, today), expected, "{raw}");
         }
     }
 

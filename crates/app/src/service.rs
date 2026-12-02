@@ -2,10 +2,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use budgeterrr_core::{
-    Account, AccountId, AccountName, AccountNameError, Bank, Transaction, TransactionDateError,
-    TransactionId, TransactionText, TransactionTextError, parse_transaction_date,
+    Account, AccountId, AccountName, AccountNameError, Bank, Transaction, TransactionDate,
+    TransactionDateError, TransactionId, TransactionText, TransactionTextError,
+    is_future_transaction_date, parse_transaction_date,
 };
 use budgeterrr_storage::{SqliteStorage, Storage, StorageError};
+use time::{OffsetDateTime, UtcOffset};
 
 /// File name of the local database inside the app-data folder.
 const DATABASE_FILE: &str = "budgeterrr.sqlite3";
@@ -42,11 +44,17 @@ pub struct TransactionPage {
 #[derive(Clone)]
 pub struct AppService {
     storage: Arc<dyn Storage>,
+    /// The user's UTC offset, read once at startup: on Unix the local offset can
+    /// only be read while the process is single-threaded.
+    utc_offset: UtcOffset,
 }
 
 impl AppService {
     pub fn new(storage: Arc<dyn Storage>) -> Self {
-        Self { storage }
+        Self {
+            storage,
+            utc_offset: UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC),
+        }
     }
 
     /// Opens the local SQLite database in `data_dir`, creating the folder and
@@ -135,5 +143,26 @@ impl AppService {
         } else {
             Err(AppError::TransactionNotFound(transaction_id))
         }
+    }
+
+    /// Whether the future-date warning is on. It is on until the user turns it off.
+    pub fn future_date_warnings_enabled(&self) -> AppResult<bool> {
+        Ok(self.storage.future_date_warnings_enabled()?)
+    }
+
+    pub fn set_future_date_warnings_enabled(&self, enabled: bool) -> AppResult<()> {
+        Ok(self.storage.set_future_date_warnings_enabled(enabled)?)
+    }
+
+    /// Whether saving a Transaction on `date` should first warn the user that
+    /// it is dated in the future. False when the warning is turned off.
+    pub fn needs_future_date_warning(&self, date: &str) -> AppResult<bool> {
+        let date = parse_transaction_date(date)?;
+        Ok(self.future_date_warnings_enabled()? && is_future_transaction_date(date, self.today()))
+    }
+
+    /// Today's date on the user's clock.
+    fn today(&self) -> TransactionDate {
+        OffsetDateTime::now_utc().to_offset(self.utc_offset).date()
     }
 }
