@@ -350,3 +350,37 @@ fn split_transactions_survive_relaunch() {
         vec![split]
     );
 }
+
+#[test]
+fn pages_count_transactions_not_splits() {
+    let (_dir, app) = fresh_app();
+    let account = app.create_account("Cash", Bank::Arion).unwrap();
+    let mut created = Vec::new();
+    for day in 1..=(TRANSACTIONS_PER_PAGE + 1) {
+        let transaction = app
+            .create_manual_transaction(account.id, &format!("2024-05-{day:02}"), -30, "Split")
+            .unwrap();
+        created.push(
+            app.set_splits(
+                account.id,
+                transaction.id,
+                vec![uncategorized(-10), uncategorized(-10), uncategorized(-10)],
+            )
+            .unwrap(),
+        );
+    }
+    created.reverse();
+
+    let first_page = app.list_transactions(account.id, 0).unwrap();
+    let second_page = app.list_transactions(account.id, 1).unwrap();
+
+    assert!(first_page.has_next);
+    assert_eq!(
+        first_page.transactions,
+        created[..TRANSACTIONS_PER_PAGE as usize]
+    );
+    assert_eq!(
+        second_page.transactions,
+        created[TRANSACTIONS_PER_PAGE as usize..]
+    );
+}

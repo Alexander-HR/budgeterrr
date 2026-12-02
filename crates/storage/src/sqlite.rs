@@ -249,7 +249,7 @@ impl Storage for SqliteStorage {
 
         let mut splits_by_transaction: HashMap<i64, Vec<Split>> = HashMap::new();
         let mut stmt = conn.prepare(
-            "SELECT transaction_id, amount, category_id FROM splits
+            "SELECT amount, category_id, transaction_id FROM splits
              WHERE transaction_id IN (
                  SELECT id FROM transactions
                  WHERE account_id = $1
@@ -260,14 +260,10 @@ impl Storage for SqliteStorage {
         )?;
         let mut rows = stmt.query(page)?;
         while let Some(row) = rows.next()? {
-            let split = Split {
-                amount: row.get(1)?,
-                category_id: row.get::<_, Option<i64>>(2)?.map(CategoryId),
-            };
             splits_by_transaction
-                .entry(row.get(0)?)
+                .entry(row.get(2)?)
                 .or_default()
-                .push(split);
+                .push(split_from_row(row)?);
         }
 
         let mut stmt = conn.prepare(
