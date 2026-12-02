@@ -65,10 +65,58 @@ pub struct Split {
     pub category_id: Option<CategoryId>,
 }
 
+/// A Transaction's Splits: one or more, adding up to the Transaction's amount.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Splits(Vec<Split>);
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SplitsError {
+    #[error("a Transaction needs at least one Split")]
+    Empty,
+    #[error("Splits add up to {total} kr. but the Transaction is {amount} kr.")]
+    TotalMismatch { amount: i64, total: i128 },
+}
+
+impl Splits {
+    /// Checks that `splits` is a valid set of Splits for a Transaction of `amount`.
+    pub fn new(amount: i64, splits: Vec<Split>) -> Result<Self, SplitsError> {
+        if splits.is_empty() {
+            return Err(SplitsError::Empty);
+        }
+        // Summed in i128 so no number of i64 Splits can overflow.
+        let total: i128 = splits.iter().map(|split| i128::from(split.amount)).sum();
+        if total != i128::from(amount) {
+            return Err(SplitsError::TotalMismatch { amount, total });
+        }
+        Ok(Self(splits))
+    }
+
+    /// One uncategorized Split for the full amount, as every new Transaction starts.
+    pub fn uncategorized(amount: i64) -> Self {
+        Self(vec![Split {
+            amount,
+            category_id: None,
+        }])
+    }
+
+    /// The Splits for the Transaction once its amount changes to `amount`: a
+    /// single Split follows the amount, while several must already add up to it.
+    pub fn with_amount(self, amount: i64) -> Result<Self, SplitsError> {
+        match self.0.as_slice() {
+            [only] => Ok(Self(vec![Split { amount, ..*only }])),
+            _ => Self::new(amount, self.0),
+        }
+    }
+
+    pub fn as_slice(&self) -> &[Split] {
+        &self.0
+    }
+}
+
 /// A single movement of money in or out of one Account.
 ///
-/// Manual Transactions have no bank-original fields; their first Split is
-/// uncategorized and covers the full amount.
+/// Manual Transactions have no bank-original fields; they start with one
+/// uncategorized Split for the full amount.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transaction {
     pub id: TransactionId,
@@ -76,7 +124,7 @@ pub struct Transaction {
     pub date: TransactionDate,
     pub amount: i64,
     pub text: String,
-    pub split: Split,
+    pub splits: Splits,
 }
 
 #[cfg(test)]

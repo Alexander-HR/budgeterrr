@@ -1,8 +1,10 @@
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
+use std::collections::HashMap;
+
 use budgeterrr_core::{
-    Account, AccountId, AccountName, Bank, CategoryId, Split, Transaction, TransactionDate,
+    Account, AccountId, AccountName, Bank, CategoryId, Split, Splits, Transaction, TransactionDate,
     TransactionId, TransactionText, format_transaction_date, parse_transaction_date,
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -35,6 +37,18 @@ const MIGRATIONS: &[&str] = &[
         amount INTEGER NOT NULL CHECK (typeof(amount) = 'integer'),
         category_id INTEGER
     )",
+    // 3: A Transaction may have several Splits
+    "CREATE TABLE splits_v3 (
+        id INTEGER PRIMARY KEY,
+        transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+        amount INTEGER NOT NULL CHECK (typeof(amount) = 'integer'),
+        category_id INTEGER
+    );
+    INSERT INTO splits_v3 (id, transaction_id, amount, category_id)
+        SELECT id, transaction_id, amount, category_id FROM splits;
+    DROP TABLE splits;
+    ALTER TABLE splits_v3 RENAME TO splits;
+    CREATE INDEX splits_by_transaction ON splits (transaction_id, id)",
 ];
 
 pub struct SqliteStorage {
@@ -101,6 +115,74 @@ fn bank_from_sql(value: String) -> StorageResult<Bank> {
     }
 }
 
+/// Reads a Transaction's Splits, oldest first, checking they still fit its `amount`.
+fn read_splits(conn: &Connection, transaction_id: i64, amount: i64) -> StorageResult<Splits> {
+    let mut stmt = conn
+        .prepare("SELECT amount, category_id FROM splits WHERE transaction_id = $1 ORDER BY id")?;
+    let splits = stmt
+        .query_map([transaction_id], split_from_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Splits::new(amount, splits).map_err(|_| StorageError::InvalidTransactionSplit)
+}
+
+fn split_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Split> {
+    Ok(Split {
+        amount: row.get(0)?,
+        category_id: row.get::<_, Option<i64>>(1)?.map(CategoryId),
+    })
+}
+
+/// Replaces every Split of the Transaction with `splits`.
+fn write_splits(conn: &Connection, transaction_id: i64, splits: &Splits) -> StorageResult<()> {
+    conn.execute(
+        "DELETE FROM splits WHERE transaction_id = $1",
+        [transaction_id],
+    )?;
+    let mut insert = conn
+        .prepare("INSERT INTO splits (transaction_id, amount, category_id) VALUES ($1, $2, $3)")?;
+    for split in splits.as_slice() {
+        insert.execute(params![
+            transaction_id,
+            split.amount,
+            split.category_id.map(|id| id.0)
+        ])?;
+    }
+    Ok(())
+}
+
+/// The Transaction's date, amount and text, if it belongs to the Account.
+fn read_transaction_row(
+    conn: &Connection,
+    account_id: AccountId,
+    transaction_id: TransactionId,
+) -> StorageResult<Option<(TransactionDate, i64, String)>> {
+    let row = conn
+        .query_row(
+            "SELECT date, amount, text FROM transactions WHERE id = $1 AND account_id = $2",
+            (transaction_id.0, account_id.0),
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    row.map(|(date, amount, text)| Ok((parse_date(date)?, amount, parse_text(text)?)))
+        .transpose()
+}
+
+fn parse_date(date: String) -> StorageResult<TransactionDate> {
+    parse_transaction_date(&date).map_err(|_| StorageError::InvalidTransactionDate(date))
+}
+
+fn parse_text(text: String) -> StorageResult<String> {
+    TransactionText::parse(&text)
+        .map(|text| text.as_str().to_owned())
+        .map_err(|_| StorageError::InvalidTransactionText(text))
+}
+
 impl Storage for SqliteStorage {
     fn list_accounts(&self) -> StorageResult<Vec<Account>> {
         let conn = self.conn();
@@ -162,43 +244,57 @@ impl Storage for SqliteStorage {
         offset: u64,
     ) -> StorageResult<Vec<Transaction>> {
         let offset = i64::try_from(offset).map_err(|_| StorageError::InvalidPagination)?;
+        let page = params![account_id.0, i64::from(limit), offset];
         let conn = self.conn();
+
+        let mut splits_by_transaction: HashMap<i64, Vec<Split>> = HashMap::new();
         let mut stmt = conn.prepare(
-            "SELECT t.id, t.account_id, t.date, t.amount, t.text, s.amount, s.category_id
-             FROM transactions t
-             JOIN splits s ON s.transaction_id = t.id
-             WHERE t.account_id = $1
-             ORDER BY t.date DESC, t.id DESC
+            "SELECT transaction_id, amount, category_id FROM splits
+             WHERE transaction_id IN (
+                 SELECT id FROM transactions
+                 WHERE account_id = $1
+                 ORDER BY date DESC, id DESC
+                 LIMIT $2 OFFSET $3
+             )
+             ORDER BY id",
+        )?;
+        let mut rows = stmt.query(page)?;
+        while let Some(row) = rows.next()? {
+            let split = Split {
+                amount: row.get(1)?,
+                category_id: row.get::<_, Option<i64>>(2)?.map(CategoryId),
+            };
+            splits_by_transaction
+                .entry(row.get(0)?)
+                .or_default()
+                .push(split);
+        }
+
+        let mut stmt = conn.prepare(
+            "SELECT id, date, amount, text FROM transactions
+             WHERE account_id = $1
+             ORDER BY date DESC, id DESC
              LIMIT $2 OFFSET $3",
         )?;
-        let rows = stmt.query_map(params![account_id.0, i64::from(limit), offset], |row| {
+        let rows = stmt.query_map(page, |row| {
             Ok((
                 row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, i64>(5)?,
-                row.get::<_, Option<i64>>(6)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
             ))
         })?;
-
         rows.map(|row| {
-            let (id, account_id, date, amount, text, split_amount, category_id) = row?;
-            let date = parse_transaction_date(&date)
-                .map_err(|_| StorageError::InvalidTransactionDate(date))?;
-            let text = TransactionText::parse(&text)
-                .map_err(|_| StorageError::InvalidTransactionText(text))?;
+            let (id, date, amount, text) = row?;
+            let splits = splits_by_transaction.remove(&id).unwrap_or_default();
             Ok(Transaction {
                 id: TransactionId(id),
-                account_id: AccountId(account_id),
-                date,
+                account_id,
+                date: parse_date(date)?,
                 amount,
-                text: text.as_str().to_owned(),
-                split: Split {
-                    amount: split_amount,
-                    category_id: category_id.map(CategoryId),
-                },
+                text: parse_text(text)?,
+                splits: Splits::new(amount, splits)
+                    .map_err(|_| StorageError::InvalidTransactionSplit)?,
             })
         })
         .collect()
@@ -229,10 +325,8 @@ impl Storage for SqliteStorage {
             (account_id.0, &date_text, amount, text.as_str()),
             |row| row.get::<_, i64>(0),
         )?;
-        tx.execute(
-            "INSERT INTO splits (transaction_id, amount, category_id) VALUES ($1, $2, NULL)",
-            (transaction_id, amount),
-        )?;
+        let splits = Splits::uncategorized(amount);
+        write_splits(&tx, transaction_id, &splits)?;
         tx.commit()?;
 
         Ok(Some(Transaction {
@@ -241,10 +335,7 @@ impl Storage for SqliteStorage {
             date,
             amount,
             text: text.as_str().to_owned(),
-            split: Split {
-                amount,
-                category_id: None,
-            },
+            splits,
         }))
     }
 
@@ -258,33 +349,22 @@ impl Storage for SqliteStorage {
     ) -> StorageResult<Option<Transaction>> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let date_text = format_transaction_date(date);
-        let updated = tx
-            .query_row(
-                "UPDATE transactions SET date = $1, amount = $2, text = $3
-                 WHERE id = $4 AND account_id = $5 RETURNING id",
-                (
-                    &date_text,
-                    amount,
-                    text.as_str(),
-                    transaction_id.0,
-                    account_id.0,
-                ),
-                |row| row.get::<_, i64>(0),
-            )
-            .optional()?;
-        let Some(id) = updated else {
+        let Some((_, old_amount, _)) = read_transaction_row(&tx, account_id, transaction_id)?
+        else {
             return Ok(None);
         };
+        let splits = read_splits(&tx, transaction_id.0, old_amount)?.with_amount(amount)?;
 
-        let updated_splits = tx.execute(
-            "UPDATE splits SET amount = $1
-             WHERE transaction_id = $2 AND category_id IS NULL",
-            (amount, id),
+        tx.execute(
+            "UPDATE transactions SET date = $1, amount = $2, text = $3 WHERE id = $4",
+            (
+                format_transaction_date(date),
+                amount,
+                text.as_str(),
+                transaction_id.0,
+            ),
         )?;
-        if updated_splits != 1 {
-            return Err(StorageError::InvalidTransactionSplit);
-        }
+        write_splits(&tx, transaction_id.0, &splits)?;
         tx.commit()?;
 
         Ok(Some(Transaction {
@@ -293,10 +373,33 @@ impl Storage for SqliteStorage {
             date,
             amount,
             text: text.as_str().to_owned(),
-            split: Split {
-                amount,
-                category_id: None,
-            },
+            splits,
+        }))
+    }
+
+    fn set_splits(
+        &self,
+        account_id: AccountId,
+        transaction_id: TransactionId,
+        splits: Vec<Split>,
+    ) -> StorageResult<Option<Transaction>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let Some((date, amount, text)) = read_transaction_row(&tx, account_id, transaction_id)?
+        else {
+            return Ok(None);
+        };
+        let splits = Splits::new(amount, splits)?;
+        write_splits(&tx, transaction_id.0, &splits)?;
+        tx.commit()?;
+
+        Ok(Some(Transaction {
+            id: transaction_id,
+            account_id,
+            date,
+            amount,
+            text,
+            splits,
         }))
     }
 

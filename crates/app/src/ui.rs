@@ -1,7 +1,9 @@
 //! Dioxus screens. They render what the app service returns and forward user
 //! actions to it; no domain logic lives here.
 
-use budgeterrr_core::{Account, AccountId, Bank, Transaction, format_transaction_date};
+use budgeterrr_core::{
+    Account, AccountId, Bank, CategoryId, Split, Transaction, format_transaction_date,
+};
 use dioxus::prelude::*;
 
 use crate::AppService;
@@ -18,6 +20,10 @@ li { display: flex; gap: .5rem; align-items: center; padding: .5rem 0; border-bo
 .new-account input { flex: 1; }
 .new-transaction input[type="text"] { flex: 1; }
 .transaction-date, .transaction-amount { min-width: 9rem; }
+.transaction { flex-wrap: wrap; }
+.splits { flex-basis: 100%; color: #666; font-size: .9rem; padding-left: 9.5rem; }
+.split-editor { flex-direction: column; align-items: stretch; }
+.split-row { display: flex; gap: .5rem; }
 "#;
 
 #[component]
@@ -276,19 +282,40 @@ fn TransactionRow(
     let mut error = error;
     let mut changes = changes;
     let mut editing = use_signal(|| false);
+    let mut splitting = use_signal(|| false);
     let mut date = use_signal(|| format_transaction_date(transaction.date));
     let mut amount = use_signal(|| transaction.amount.to_string());
     let mut text = use_signal(|| transaction.text.clone());
     let transaction_id = transaction.id;
 
+    if splitting() {
+        return rsx! {
+            SplitEditor {
+                account_id,
+                transaction,
+                error,
+                changes,
+                on_close: move |_| splitting.set(false),
+            }
+        };
+    }
+
     if !editing() {
         let date_text = format_transaction_date(transaction.date);
         let amount_text = format_amount(transaction.amount);
+        let split_amounts = transaction
+            .splits
+            .as_slice()
+            .iter()
+            .map(|split| format_amount(split.amount));
+        let split_text = (transaction.splits.as_slice().len() > 1)
+            .then(|| format!("Splits: {}", split_amounts.collect::<Vec<_>>().join(" · ")));
         return rsx! {
-            li {
+            li { class: "transaction",
                 span { class: "transaction-date", "{date_text}" }
                 span { class: "transaction-amount", "{amount_text}" }
                 span { class: "transaction-text", "{transaction.text}" }
+                button { onclick: move |_| splitting.set(true), "Split" }
                 button {
                     onclick: move |_| {
                         date.set(format_transaction_date(transaction.date));
@@ -307,6 +334,9 @@ fn TransactionRow(
                         Err(e) => error.set(Some(e.to_string())),
                     },
                     "Delete"
+                }
+                if let Some(split_text) = split_text {
+                    span { class: "splits", "{split_text}" }
                 }
             }
         };
@@ -359,6 +389,98 @@ fn TransactionRow(
             }
             button { onclick: save, "Save" }
             button { onclick: move |_| editing.set(false), "Cancel" }
+        }
+    }
+}
+
+/// One Split as the user is editing it; the category is carried over unchanged.
+#[derive(Clone, PartialEq)]
+struct SplitDraft {
+    amount: String,
+    category_id: Option<CategoryId>,
+}
+
+#[component]
+fn SplitEditor(
+    account_id: AccountId,
+    transaction: Transaction,
+    error: Signal<Option<String>>,
+    changes: Signal<u32>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let app = use_context::<AppService>();
+    let mut error = error;
+    let mut changes = changes;
+    let mut drafts = use_signal(|| {
+        transaction
+            .splits
+            .as_slice()
+            .iter()
+            .map(|split| SplitDraft {
+                amount: split.amount.to_string(),
+                category_id: split.category_id,
+            })
+            .collect::<Vec<_>>()
+    });
+    let transaction_id = transaction.id;
+    let amount_text = format_amount(transaction.amount);
+
+    let save = move |_| {
+        let mut splits = Vec::new();
+        for draft in drafts() {
+            let Ok(amount) = draft.amount.parse::<i64>() else {
+                error.set(Some(
+                    "Split amounts must be whole numbers of krónur.".to_owned(),
+                ));
+                return;
+            };
+            splits.push(Split {
+                amount,
+                category_id: draft.category_id,
+            });
+        }
+        match app.set_splits(account_id, transaction_id, splits) {
+            Ok(_) => {
+                error.set(None);
+                *changes.write() += 1;
+                on_close.call(());
+            }
+            Err(e) => error.set(Some(e.to_string())),
+        }
+    };
+
+    rsx! {
+        li { class: "split-editor",
+            span { "Split “{transaction.text}” ({amount_text}) — the Splits must add up to the full amount." }
+            for (index, draft) in drafts().into_iter().enumerate() {
+                div { class: "split-row", key: "{index}",
+                    input {
+                        class: "transaction-amount",
+                        r#type: "number",
+                        step: "1",
+                        value: "{draft.amount}",
+                        oninput: move |e| drafts.write()[index].amount = e.value(),
+                    }
+                    button {
+                        disabled: drafts().len() == 1,
+                        onclick: move |_| {
+                            drafts.write().remove(index);
+                        },
+                        "Remove"
+                    }
+                }
+            }
+            div { class: "split-row",
+                button {
+                    onclick: move |_| drafts.write().push(SplitDraft {
+                        amount: String::new(),
+                        category_id: None,
+                    }),
+                    "Add Split"
+                }
+                button { onclick: save, "Save Splits" }
+                button { onclick: move |_| on_close.call(()), "Cancel" }
+            }
         }
     }
 }

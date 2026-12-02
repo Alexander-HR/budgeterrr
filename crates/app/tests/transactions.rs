@@ -1,7 +1,7 @@
 mod support;
 
 use budgeterrr_app::{AppError, TRANSACTIONS_PER_PAGE};
-use budgeterrr_core::{AccountId, Bank, TransactionId, format_transaction_date};
+use budgeterrr_core::{AccountId, Bank, CategoryId, Split, TransactionId, format_transaction_date};
 use support::{fresh_app, open_app};
 use tempfile::TempDir;
 
@@ -18,8 +18,7 @@ fn manual_transactions_have_one_uncategorized_full_amount_split() {
     assert_eq!(format_transaction_date(transaction.date), "2024-02-29");
     assert_eq!(transaction.amount, -1_234_567);
     assert_eq!(transaction.text, "Coffee");
-    assert_eq!(transaction.split.amount, transaction.amount);
-    assert_eq!(transaction.split.category_id, None);
+    assert_eq!(transaction.splits.as_slice(), [uncategorized(-1_234_567)]);
     assert_eq!(
         app.list_transactions(account.id, 0).unwrap().transactions,
         vec![transaction]
@@ -42,8 +41,7 @@ fn manual_transactions_can_be_edited_and_deleted() {
     assert_eq!(format_transaction_date(updated.date), "2024-01-02");
     assert_eq!(updated.amount, -650);
     assert_eq!(updated.text, "Dinner");
-    assert_eq!(updated.split.amount, -650);
-    assert_eq!(updated.split.category_id, None);
+    assert_eq!(updated.splits.as_slice(), [uncategorized(-650)]);
 
     app.delete_manual_transaction(account.id, created.id)
         .unwrap();
@@ -215,4 +213,140 @@ fn transaction_not_found_errors_include_the_requested_id() {
         app.delete_manual_transaction(account.id, TransactionId(42)),
         Err(AppError::TransactionNotFound(TransactionId(42)))
     ));
+}
+
+fn uncategorized(amount: i64) -> Split {
+    Split {
+        amount,
+        category_id: None,
+    }
+}
+
+#[test]
+fn a_transaction_can_be_split_into_several_splits() {
+    let (_dir, app) = fresh_app();
+    let account = app.create_account("Cash", Bank::Arion).unwrap();
+    let transaction = app
+        .create_manual_transaction(account.id, "2024-03-01", -1_000, "Groceries and wine")
+        .unwrap();
+
+    let split = app
+        .set_splits(
+            account.id,
+            transaction.id,
+            vec![uncategorized(-700), uncategorized(-300)],
+        )
+        .unwrap();
+
+    assert_eq!(
+        split.splits.as_slice(),
+        [uncategorized(-700), uncategorized(-300)]
+    );
+    assert_eq!(
+        app.list_transactions(account.id, 0).unwrap().transactions,
+        vec![split]
+    );
+}
+
+#[test]
+fn splits_must_be_non_empty_and_add_up_to_the_transaction_amount() {
+    let (_dir, app) = fresh_app();
+    let account = app.create_account("Cash", Bank::Arion).unwrap();
+    let transaction = app
+        .create_manual_transaction(account.id, "2024-03-01", -1_000, "Groceries")
+        .unwrap();
+
+    for splits in [
+        vec![],
+        vec![uncategorized(-700), uncategorized(-200)],
+        vec![uncategorized(i64::MIN), uncategorized(i64::MIN)],
+    ] {
+        assert!(
+            matches!(
+                app.set_splits(account.id, transaction.id, splits.clone()),
+                Err(AppError::InvalidSplits(_))
+            ),
+            "{splits:?}"
+        );
+    }
+    assert!(matches!(
+        app.set_splits(AccountId(99), transaction.id, vec![uncategorized(-1_000)]),
+        Err(AppError::TransactionNotFound(id)) if id == transaction.id
+    ));
+    assert_eq!(
+        app.list_transactions(account.id, 0).unwrap().transactions,
+        vec![transaction]
+    );
+}
+
+#[test]
+fn editing_the_amount_moves_a_single_split_but_is_rejected_for_several() {
+    let (_dir, app) = fresh_app();
+    let account = app.create_account("Cash", Bank::Arion).unwrap();
+    let groceries = Split {
+        amount: -1_000,
+        category_id: Some(CategoryId(7)),
+    };
+    let single = app
+        .create_manual_transaction(account.id, "2024-03-01", -1_000, "Groceries")
+        .unwrap();
+    app.set_splits(account.id, single.id, vec![groceries])
+        .unwrap();
+    let several = app
+        .create_manual_transaction(account.id, "2024-03-02", -1_000, "Groceries and wine")
+        .unwrap();
+    let parts = vec![uncategorized(-700), uncategorized(-300)];
+    app.set_splits(account.id, several.id, parts.clone())
+        .unwrap();
+
+    let moved = app
+        .update_manual_transaction(account.id, single.id, "2024-03-01", -1_200, "Groceries")
+        .unwrap();
+    assert_eq!(
+        moved.splits.as_slice(),
+        [Split {
+            amount: -1_200,
+            category_id: Some(CategoryId(7)),
+        }]
+    );
+
+    assert!(matches!(
+        app.update_manual_transaction(account.id, several.id, "2024-03-02", -1_200, "Wine"),
+        Err(AppError::InvalidSplits(_))
+    ));
+    let renamed = app
+        .update_manual_transaction(account.id, several.id, "2024-03-03", -1_000, "Wine")
+        .unwrap();
+    assert_eq!(renamed.splits.as_slice(), parts.as_slice());
+    assert_eq!(
+        app.list_transactions(account.id, 0).unwrap().transactions,
+        vec![renamed, moved]
+    );
+}
+
+#[test]
+fn split_transactions_survive_relaunch() {
+    let root = TempDir::new().unwrap();
+    let data_dir = root.path().join("app-data");
+    let app = open_app(&data_dir);
+    let account = app.create_account("Cash", Bank::Arion).unwrap();
+    let transaction = app
+        .create_manual_transaction(account.id, "2024-03-01", -1_000, "Groceries and wine")
+        .unwrap();
+    let split = app
+        .set_splits(
+            account.id,
+            transaction.id,
+            vec![uncategorized(-700), uncategorized(-300)],
+        )
+        .unwrap();
+    drop(app);
+
+    assert_eq!(
+        open_app(&data_dir)
+            .list_transactions(account.id, 0)
+            .unwrap()
+            .transactions,
+        vec![split]
+    );
 }
