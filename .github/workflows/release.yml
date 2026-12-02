@@ -19,6 +19,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  BIN: budgeterrr
 
 jobs:
   build:
@@ -37,6 +38,7 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             archive: zip
+            exe: .exe
           # Oldest supported Ubuntu runner, so the binary links against an
           # older glibc and runs on more distributions.
           - os: ubuntu-22.04
@@ -49,12 +51,14 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev
 
       - name: Install Rust
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
-          rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+          rustup toolchain install stable --profile minimal --target "$TARGET"
           rustup default stable
 
       - uses: Swatinem/rust-cache@v2
@@ -62,28 +66,33 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Build
-        run: cargo build --release --locked --bin budgeterrr --target ${{ matrix.target }}
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked --bin "$BIN" --target "$TARGET"
 
       - name: Package
         id: package
         shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ARCHIVE: ${{ matrix.archive }}
+          EXE: ${{ matrix.exe }}
         run: |
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
             version="$GITHUB_REF_NAME"
           else
             version="${GITHUB_SHA::7}"
           fi
-          name="budgeterrr-${version}-${{ matrix.target }}"
+          name="${BIN}-${version}-${TARGET}"
           mkdir "$name"
-          bin="target/${{ matrix.target }}/release/budgeterrr"
-          if [[ "${{ runner.os }}" == "Windows" ]]; then bin="$bin.exe"; fi
-          cp "$bin" README.md LICENSE "$name/"
-          if [[ "${{ matrix.archive }}" == "zip" ]]; then
+          cp "target/${TARGET}/release/${BIN}${EXE}" README.md LICENSE "$name/"
+          if [[ "$ARCHIVE" == "zip" ]]; then
             7z a "$name.zip" "$name"
           else
             tar -czf "$name.tar.gz" "$name"
           fi
-          echo "file=$name.${{ matrix.archive }}" >> "$GITHUB_OUTPUT"
+          echo "file=$name.$ARCHIVE" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -94,7 +103,8 @@ jobs:
   release:
     name: Publish GitHub Release
     needs: build
-    if: github.ref_type == 'tag'
+    # Only a tag push publishes; a manual run is a dry run even on a tag.
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write

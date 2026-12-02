@@ -5,7 +5,9 @@ Budgeterrr is a yourrr program for knowing how your budget is going at a glance.
 # Installing
 Download the archive for your system from the
 [latest release](https://github.com/Alexander-HR/budgeterrr/releases/latest),
-unpack it and run `budgeterrr` (`budgeterrr.exe` on Windows). There are plans to
+unpack it and run `budgeterrr` (`budgeterrr.exe` on Windows). On macOS it is a
+plain program rather than an app bundle, so double-clicking it opens Terminal
+alongside the window. There are plans to
 support the package managers winget, homebrew and apt as well (see issue #36).
 
 | System                | Archive                                       |
@@ -27,10 +29,11 @@ of malware". Either:
   `xattr -d com.apple.quarantine budgeterrr`
 
 **Windows.** SmartScreen shows "Windows protected your PC". Click
-**More info**, then **Run anyway**.
+**More info**, then **Run anyway**. The app also needs the Microsoft Edge
+WebView2 runtime, which Windows 11 and up-to-date Windows 10 already have.
 
 **Linux.** There is no warning, but the app needs the system webview. On
-Debian or Ubuntu: `sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libxdo3`.
+Debian 12+ or Ubuntu 22.04+: `sudo apt install libwebkit2gtk-4.1-0 libgtk-3-0 libxdo3`.
 If the file is not executable, run `chmod +x budgeterrr`.
 
 ## Building from source
