@@ -2,8 +2,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use budgeterrr_core::{
-    Account, AccountId, AccountName, AccountNameError, Bank, Transaction, TransactionDateError,
-    TransactionId, TransactionText, TransactionTextError, parse_transaction_date,
+    Account, AccountId, AccountName, AccountNameError, Bank, Split, SplitsError, Transaction,
+    TransactionDateError, TransactionId, TransactionText, TransactionTextError,
+    parse_transaction_date,
 };
 use budgeterrr_storage::{SqliteStorage, Storage, StorageError};
 
@@ -21,12 +22,23 @@ pub enum AppError {
     InvalidTransactionDate(#[from] TransactionDateError),
     #[error(transparent)]
     InvalidTransactionText(#[from] TransactionTextError),
+    #[error(transparent)]
+    InvalidSplits(#[from] SplitsError),
     #[error("no such Account")]
     AccountNotFound(AccountId),
     #[error("no such Transaction")]
     TransactionNotFound(TransactionId),
     #[error(transparent)]
-    Storage(#[from] StorageError),
+    Storage(StorageError),
+}
+
+impl From<StorageError> for AppError {
+    fn from(error: StorageError) -> Self {
+        match error {
+            StorageError::InvalidSplits(error) => Self::InvalidSplits(error),
+            error => Self::Storage(error),
+        }
+    }
 }
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -119,6 +131,18 @@ impl AppService {
         let text = TransactionText::parse(text)?;
         self.storage
             .update_manual_transaction(account_id, transaction_id, date, amount, &text)?
+            .ok_or(AppError::TransactionNotFound(transaction_id))
+    }
+
+    /// Replaces a Transaction's Splits; they must add up to its amount.
+    pub fn set_splits(
+        &self,
+        account_id: AccountId,
+        transaction_id: TransactionId,
+        splits: Vec<Split>,
+    ) -> AppResult<Transaction> {
+        self.storage
+            .set_splits(account_id, transaction_id, splits)?
             .ok_or(AppError::TransactionNotFound(transaction_id))
     }
 

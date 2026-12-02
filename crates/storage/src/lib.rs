@@ -6,8 +6,8 @@
 mod sqlite;
 
 use budgeterrr_core::{
-    Account, AccountId, AccountName, Bank, Transaction, TransactionDate, TransactionId,
-    TransactionText,
+    Account, AccountId, AccountName, Bank, Split, SplitsError, Transaction, TransactionDate,
+    TransactionId, TransactionText,
 };
 
 pub use sqlite::SqliteStorage;
@@ -22,8 +22,10 @@ pub enum StorageError {
     InvalidTransactionDate(String),
     #[error("database holds invalid Transaction text: {0}")]
     InvalidTransactionText(String),
-    #[error("database Transaction is missing its uncategorized Split")]
+    #[error("database holds Splits that don't fit their Transaction")]
     InvalidTransactionSplit,
+    #[error(transparent)]
+    InvalidSplits(#[from] SplitsError),
     #[error("Transaction pagination exceeds the supported range")]
     InvalidPagination,
 }
@@ -57,7 +59,8 @@ pub trait Storage: Send + Sync {
         text: &TransactionText,
     ) -> StorageResult<Option<Transaction>>;
 
-    /// Updates a Manual Transaction belonging to the Account.
+    /// Updates a Manual Transaction belonging to the Account. A single Split
+    /// follows the new amount; several Splits must still add up to it.
     fn update_manual_transaction(
         &self,
         account_id: AccountId,
@@ -65,6 +68,15 @@ pub trait Storage: Send + Sync {
         date: TransactionDate,
         amount: i64,
         text: &TransactionText,
+    ) -> StorageResult<Option<Transaction>>;
+
+    /// Replaces the Splits of a Transaction belonging to the Account. Returns
+    /// `None` when the Transaction does not exist in that Account.
+    fn set_splits(
+        &self,
+        account_id: AccountId,
+        transaction_id: TransactionId,
+        splits: Vec<Split>,
     ) -> StorageResult<Option<Transaction>>;
 
     /// Deletes a Manual Transaction belonging to the Account.
