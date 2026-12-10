@@ -73,4 +73,9 @@ pub trait Storage: Send + Sync {
         account_id: AccountId,
         transaction_id: TransactionId,
     ) -> StorageResult<bool>;
+
+    /// Whether the user is warned before saving a Transaction dated in the future.
+    fn future_date_warnings_enabled(&self) -> StorageResult<bool>;
+
+    fn set_future_date_warnings_enabled(&self, enabled: bool) -> StorageResult<()>;
 }

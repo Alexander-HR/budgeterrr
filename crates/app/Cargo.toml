@@ -15,6 +15,7 @@ budgeterrr-storage.workspace = true
 dioxus.workspace = true
 directories.workspace = true
 thiserror.workspace = true
+time.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
